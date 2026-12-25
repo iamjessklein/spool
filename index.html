@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spool</title>
+<meta name="claude:search" content="A maze game where you are tied to a limited spool of string. Explore endless mazes, collect coins, buy more string and weigh advice from strangers who may be lying. Kaleidoscope background, keyboard, tap and swipe controls.">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Alegreya+Sans:wght@400;700&display=swap" rel="stylesheet">
+<style>
+/* One screen: kaleidoscope behind, paper maze in the middle, string meter as the headline */
+:root{--ink:#24153d;--paper:#fbf3e2;--thread:#d8264b;--gold:#e9a81e;--teal:#0f7c80;--display:"Fraunces",Georgia,serif;--body:"Alegreya Sans",system-ui,sans-serif;color-scheme:light}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{background:#2a1650;color:var(--ink);font:16px/1.35 var(--body);overflow:hidden}
+button{font:700 15px var(--body);background:var(--ink);color:var(--paper);border:0;border-radius:8px;padding:9px 14px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#bg{position:fixed;inset:0;width:100%;height:100%}
+#app{position:relative;height:100%;display:flex;flex-direction:column;align-items:center;gap:8px;padding:10px 16px}
+.card{background:rgba(251,243,226,.95);border-radius:12px;box-shadow:0 6px 24px rgba(20,5,40,.35)}
+#hud{width:min(560px,100%);padding:9px 14px}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap}
+h1{font:700 22px var(--display)}
+.num{font-variant-numeric:tabular-nums;font-weight:700}
+#meter{height:8px;border-radius:4px;background:#e6d8bd;margin-top:7px;overflow:hidden}
+#fill{height:100%;background:repeating-linear-gradient(115deg,var(--thread) 0 5px,#a8143a 5px 8px)}
+#stage{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center}
+#maze{touch-action:none;border-radius:12px}
+#say{width:min(560px,100%);padding:9px 14px;min-height:64px}
+#say b{font-family:var(--display)}
+#dock{display:flex;gap:12px;align-items:center;justify-content:center;width:min(560px,100%)}
+#chamber{width:112px;height:112px;flex:none;border-radius:50%;touch-action:none;cursor:grab;border:6px solid #c99a3b;box-shadow:0 0 0 2px #6d4a12,0 6px 18px rgba(20,5,40,.55)}
+#chamber:active{cursor:grabbing}
+#chamber:focus-visible{outline:3px solid #fff;outline-offset:4px}
+#fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;display:none;z-index:2}
+#controls{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;max-width:220px}
+#controls button{min-width:46px}
+#modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:16px;background:rgba(25,8,48,.55)}
+#box{width:min(440px,100%);max-height:100%;overflow:auto;padding:22px}
+#box h2{font:700 24px var(--display);margin-bottom:8px}
+#box p,#box ul{margin-bottom:12px}
+#box ul{list-style:none}
+#box li{padding:6px 0;border-bottom:1px solid #e2d2b2}
+#box .btns{display:flex;gap:8px;flex-wrap:wrap}
+</style>
+<canvas id="bg" aria-hidden="true"></canvas>
+<div id="app">
+  <header id="hud" class="card">
+    <div class="row"><h1>Spool</h1><span>Maze <span class="num" id="lvl">1</span></span><span>Coins <span class="num" id="coins">0</span></span><span>String <span class="num" id="str">0</span></span></div>
+    <div id="meter"><div id="fill"></div></div>
+  </header>
+  <div id="stage"><canvas id="maze" aria-label="Maze. Use arrow keys to walk."></canvas></div>
+  <div id="say" class="card" aria-live="polite"></div>
+  <div id="dock"><canvas id="chamber" tabindex="0" role="button" aria-label="Glass chamber. Drag to stir or spin it. Press Enter to shake the kaleidoscope."></canvas>
+  <div id="controls">
+    <button data-d="3" aria-label="Walk left">←</button><button data-d="0" aria-label="Walk up">↑</button><button data-d="2" aria-label="Walk down">↓</button><button data-d="1" aria-label="Walk right">→</button>
+    <button id="bNote">Notebook</button><button id="bShop">Cut string</button>
+  </div></div>
+</div>
+<canvas id="fx" aria-hidden="true"></canvas>
+<div id="modal" role="dialog" aria-modal="true"><div id="box" class="card"></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const DX=[0,1,0,-1],DY=[-1,0,1,0],WORD=["north","east","south","west"];
+const rnd=n=>Math.floor(Math.random()*n);
+const shuffle=a=>{for(let i=a.length-1;i>0;i--){const j=rnd(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
+
+// Each stranger gets a secret honesty rate, reshuffled every new game
+const PEOPLE=[["The Lamplighter","#e9a81e"],["Auntie Moth","#7a4fbf"],["The Ferryman","#0f7c80"],["A Child with a Kite","#e2557a"],["The Retired Cartographer","#4d7c2a"]];
+function fresh(){const rates=shuffle([.95,.8,.5,.2,.08]);return{level:1,coins:0,spool:0,bought:0,notes:[],people:PEOPLE.map((p,i)=>({name:p[0],color:p[1],rate:rates[i]}))}}
+let S,M;
+try{S=JSON.parse(localStorage.getItem("spool-v1"))}catch(e){}
+const returning=!!(S&&S.people);
+if(!returning)S=fresh();
+if(window.claude?.hot?.data?.S)S=window.claude.hot.data.S;
+window.claude?.hot?.snapshot?.(()=>({S}));
+const save=()=>{try{localStorage.setItem("spool-v1",JSON.stringify(S))}catch(e){}};
+
+function bfs(open,w,from){const d=Array(open.length).fill(-1),q=[from];d[from]=0;
+  for(let h=0;h<q.length;h++){const c=q[h];for(let k=0;k<4;k++)if(open[c]>>k&1){const n=c+DX[k]+DY[k]*w;if(d[n]<0){d[n]=d[c]+1;q.push(n)}}}return d}
+
+function makeMaze(level){
+  const w=Math.min(7+level,19),h=w,open=Array(w*h).fill(0),seen=new Set([0]),stack=[0];
+  const inside=(c,k)=>{const x=c%w+DX[k],y=(c/w|0)+DY[k];return x>=0&&y>=0&&x<w&&y<h};
+  const link=(c,k)=>{const n=c+DX[k]+DY[k]*w;open[c]|=1<<k;open[n]|=1<<((k+2)%4);return n};
+  while(stack.length){const c=stack[stack.length-1];
+    const ks=[0,1,2,3].filter(k=>inside(c,k)&&!seen.has(c+DX[k]+DY[k]*w));
+    if(!ks.length){stack.pop();continue}
+    const n=link(c,ks[rnd(ks.length)]);seen.add(n);stack.push(n)}
+  for(let i=0;i<w;i++){const c=rnd(w*h),k=rnd(4);if(inside(c,k))link(c,k)} // a few loops
+  const start=(h-1)*w+rnd(w),dist=bfs(open,w,start);
+  const far=[...dist.keys()].sort((a,b)=>dist[b]-dist[a]);
+  const exit=far[rnd(3)],free=shuffle(far.filter(c=>c!==start&&c!==exit));
+  const coins=new Set(free.splice(0,5+Math.min(level,8)));
+  const advisers=shuffle([0,1,2,3,4]).slice(0,3).map((who,i)=>{
+    // the first stands near the start so you meet someone early
+    const at=free.findIndex(c=>i?dist[c]>4:dist[c]>=2&&dist[c]<=5);
+    return{who,cell:free.splice(Math.max(at,0),1)[0],said:null}});
+  return{w,h,open,start,exit,coins,advisers,path:[start],known:new Set(),dist}
+}
+
+function claim(a){
+  const p=S.people[a.who],truth=Math.random()<p.rate,{w,open,exit,coins}=M;
+  const toExit=bfs(open,w,exit),exits=[0,1,2,3].filter(k=>open[a.cell]>>k&1);
+  const kind=rnd(3);
+  if(kind===0&&exits.length>1){
+    const good=exits.find(k=>toExit[a.cell+DX[k]+DY[k]*w]<toExit[a.cell]);
+    const k=truth?good:shuffle(exits.filter(k=>k!==good))[0];
+    return `The shortest way out leaves here to the ${WORD[k]}.`}
+  if(kind===1){
+    const ns=(exit/w|0)<M.h/2?"north":"south",ew=exit%w<w/2?"west":"east";
+    return `The way out is in the ${truth?ns:ns==="north"?"south":"north"}-${truth?ew:ew==="west"?"east":"west"} corner of this place.`}
+  const real=toExit[M.start],n=truth?real:Math.max(3,Math.round(real*(Math.random()<.5?.55:1.6)));
+  return `From where you came in, the way out takes exactly ${n} lengths of string.`
+}
+
+const capacity=()=>M.cap;
+function newMaze(){
+  M=makeMaze(S.level);
+  // base string grows slower than the mazes do, so bought string matters
+  M.cap=Math.max(18+S.level*3,Math.ceil(M.dist[M.exit]*(S.level<3?1.4:.8)))+S.bought;
+  reveal();hud();
+  say(`<b>Maze ${S.level}.</b> Your string is tied at the door. Walk back over it to wind it up again. Find the gold archway. Stir the glass chamber, or tap the colours to shake the kaleidoscope.`);
+}
+const left=()=>capacity()-(M.path.length-1);
+const at=()=>M.path[M.path.length-1];
+function reveal(){const c=at(),d=bfs(M.open,M.w,c);d.forEach((v,i)=>{if(v>=0&&v<=3)M.known.add(i)})}
+const say=h=>$("say").innerHTML=h;
+function hud(){$("lvl").textContent=S.level;$("coins").textContent=S.coins;$("str").textContent=`${left()} of ${capacity()}`;$("fill").style.width=100*left()/capacity()+"%"}
+
+function move(k){
+  if($("modal").style.display==="flex"||shake)return;
+  const c=at();if(!(M.open[c]>>k&1))return;
+  const n=c+DX[k]+DY[k]*M.w;
+  if(M.path.length>1&&M.path[M.path.length-2]===n)M.path.pop();
+  else if(left()<=0){say("<b>The spool is empty.</b> The string goes taut. Walk back along it and try another way, or cut it to visit the stall.");return}
+  else M.path.push(n);
+  reveal();
+  if(M.coins.delete(n)){S.coins++;say("A coin. It's warm, as if someone just dropped it.")}
+  const a=M.advisers.find(a=>a.cell===n);
+  if(a){const p=S.people[a.who];
+    if(!a.said){a.said=claim(a);S.notes.unshift({who:a.who,maze:S.level,text:a.said});S.notes.length=Math.min(S.notes.length,40)}
+    say(`<b style="color:${p.color}">${p.name}</b><br>“${a.said}”`)}
+  hud();save();
+  if(n===M.exit){const bonus=2;S.coins+=bonus;S.level++;save();hud();stall(`You found the way out`,`${bonus} coins were waiting under the arch.`)}
+}
+
+function modal(html){$("box").innerHTML=html;$("modal").style.display="flex";$("box").querySelector("button")?.focus()}
+function close(){$("modal").style.display="none"}
+function stall(title,sub){
+  const price=3+Math.floor(S.bought/12);
+  modal(`<h2>${title}</h2><p>${sub}</p><p>The string stall sells 6 more lengths for <b>${price} coins</b>. You have <b>${S.coins}</b>, and ${S.bought} extra lengths so far.</p>
+  <div class="btns"><button id="go">Enter maze ${S.level}</button><button id="buy" ${S.coins<price?"disabled":""}>Buy 6 lengths</button></div>`);
+  $("buy").onclick=()=>{S.coins-=price;S.bought+=6;save();hud();stall(title,sub)};
+  $("go").onclick=()=>{close();newMaze();save()};
+}
+function notebook(){
+  modal(`<h2>What people told you</h2><p>Nobody says whether they were right. Keep your own score.</p><ul>${S.notes.map(n=>`<li><b style="color:${S.people[n.who].color}">${S.people[n.who].name}</b>, maze ${n.maze}: ${n.text}</li>`).join("")||"<li>Nothing yet. Go and meet someone.</li>"}</ul><div class="btns"><button id="x">Back to the maze</button><button id="new">Start a new game</button></div>`);
+  $("x").onclick=close;
+  $("new").onclick=()=>{$("new").textContent="Press again to erase this game";$("new").onclick=()=>{S=fresh();save();close();newMaze()}};
+}
+$("bNote").onclick=notebook;
+$("bShop").onclick=()=>{stall("You cut the string","The maze will rearrange itself. Your coins stay with you.")};
+
+addEventListener("keydown",e=>{const k={ArrowUp:0,ArrowRight:1,ArrowDown:2,ArrowLeft:3,w:0,d:1,s:2,a:3}[e.key];if(k!==undefined){e.preventDefault();move(k)}if(e.key==="Escape"&&$("x"))close()});
+document.querySelectorAll("[data-d]").forEach(b=>b.onclick=()=>move(+b.dataset.d));
+let touch=null,walked=false,mz=$("maze");
+$("app").addEventListener("click",e=>{if(e.target===$("app")||e.target===$("stage"))turn()});
+mz.onpointerdown=e=>{walked=false;touch=[e.clientX,e.clientY];mz.setPointerCapture(e.pointerId)};
+mz.onpointermove=e=>{if(!touch)return;const dx=e.clientX-touch[0],dy=e.clientY-touch[1];
+  if(Math.max(Math.abs(dx),Math.abs(dy))>22){move(Math.abs(dx)>Math.abs(dy)?(dx>0?1:3):(dy>0?2:0));touch=[e.clientX,e.clientY];walked=true}};
+mz.onpointerup=e=>{if(touch&&!walked){const r=mz.getBoundingClientRect(),u=(r.width-16)/M.w,
+    x=Math.floor((e.clientX-r.left-8)/u),y=Math.floor((e.clientY-r.top-8)/u);
+    if(x<0||y<0||x>=M.w||y>=M.h||!M.known.has(y*M.w+x))turn()}touch=null};
+mz.onpointercancel=()=>touch=null;
+
+// ---------- drawing ----------
+const bg=$("bg"),b=bg.getContext("2d"),g=mz.getContext("2d");
+const still=matchMedia("(prefers-reduced-motion:reduce)").matches;
+// Mirrors stay still. Only the chips in one slice move; every other slice is its exact reflection.
+const PALETTES=[
+ ["#2a1650","#ff5d73","#ffb000","#2ec4b6","#7b5cff","#ff7ad9","#4ea8ff","#b7e35a"],
+ ["#06283d","#1363df","#47b5ff","#dff6ff","#00c2a8","#ffd166","#7048e8"],
+ ["#3b0a1f","#d00000","#ff6b00","#ffba08","#ff4d8d","#ffe8a3","#8a1c7c"],
+ ["#0b2e1a","#2d9d5c","#a7e05c","#f4f1bb","#e76f8a","#f4a259","#1fa2a6"],
+ ["#171033","#f72585","#b5179e","#7209b7","#4361ee","#4cc9f0","#fee440"]];
+const wedge=document.createElement("canvas"),tile=document.createElement("canvas"),glass=document.createElement("canvas");
+const ch=$("chamber"),fx=$("fx"),f=fx.getContext("2d");
+const GS=600;glass.width=glass.height=GS;
+let K,shake=null,spin=0,grab=null;
+function seeded(n){return()=>{n=n+0x6D2B79F5|0;let t=Math.imul(n^n>>>15,1|n);t^=t+Math.imul(t^t>>>7,61|t);return((t^t>>>14)>>>0)/4294967296}}
+function design(){
+  const r=seeded(S.look||1),look=S.look||1;
+  const honey=look%2===0,N=honey?6:[12,16,10][(look>>1)%3];
+  const R=honey?Math.max(120,Math.min(innerWidth,innerHeight)*(.3+r()*.14)):Math.ceil(Math.hypot(innerWidth,innerHeight)/2)+2;
+  const pal=PALETTES[(look-1)%PALETTES.length];
+  // chips live in a unit circle: the object chamber
+  const chips=Array.from({length:58},()=>{const d=Math.sqrt(r())*.9,a=r()*7;return{x:Math.cos(a)*d,y:Math.sin(a)*d,vx:0,vy:0,
+    s:.07+r()*.14,rot:r()*7,w:(r()-.5)*.4,n:[0,3,3,4,4,6][r()*6|0],c:pal[1+(r()*(pal.length-1)|0)]}});
+  K={honey,N,R,pal,chips,A:Math.PI*2/N};
+  wedge.width=Math.ceil(R)+2;wedge.height=Math.ceil(R*Math.sin(K.A))+2;
+  tile.width=tile.height=Math.ceil(R*2)+4;
+}
+function tumble(dt){
+  const {chips}=K,turnBy=spin*dt,cs=Math.cos(turnBy),sn=Math.sin(turnBy),drag=Math.pow(.25,dt);
+  spin*=Math.pow(.35,dt);
+  for(let i=0;i<chips.length;i++){const c=chips[i];
+    for(let j=i+1;j<chips.length;j++){const o=chips[j],dx=o.x-c.x,dy=o.y-c.y,d=Math.hypot(dx,dy)||.001,near=(c.s+o.s)*.75;
+      if(d<near){const push=(near-d)/d*dt*1.5;c.vx-=dx*push;c.vy-=dy*push;o.vx+=dx*push;o.vy+=dy*push}}}
+  for(const c of chips){
+    c.vx*=drag;c.vy*=drag;c.w*=drag;
+    c.vx-=c.x*dt*.3;c.vy-=c.y*dt*.3; // keeps the middle from emptying
+    if(!still){c.vx+=(Math.random()-.5)*dt*.12;c.vy+=(Math.random()-.5)*dt*.12}
+    c.x+=c.vx*dt;c.y+=c.vy*dt;c.rot+=(c.w+spin*.8)*dt;
+    const x=c.x*cs-c.y*sn;c.y=c.x*sn+c.y*cs;c.x=x;
+    const d=Math.hypot(c.x,c.y),max=1-c.s*.5;
+    if(d>max){const nx=c.x/d,ny=c.y/d,out=c.vx*nx+c.vy*ny;c.x=nx*max;c.y=ny*max;if(out>0){c.vx-=1.6*out*nx;c.vy-=1.6*out*ny}}}
+}
+function rattle(power){for(const c of K.chips){c.vx+=(Math.random()-.5)*power;c.vy+=(Math.random()-.5)*power;c.w+=(Math.random()-.5)*power*5}}
+function paintGlass(){
+  const w=glass.getContext("2d"),h=GS/2;
+  w.globalAlpha=1;w.fillStyle=K.pal[0];w.fillRect(0,0,GS,GS);
+  for(const c of K.chips){const z=c.s*h;
+    w.save();w.translate(h+c.x*h,h+c.y*h);w.rotate(c.rot);w.beginPath();
+    if(!c.n)w.arc(0,0,z*.6,0,7);
+    else for(let i=0;i<c.n;i++){const q=i/c.n*Math.PI*2;w.lineTo(Math.cos(q)*z,Math.sin(q)*z*(c.n===4?.45:.85))}
+    w.closePath();w.globalAlpha=.8;w.fillStyle=c.c;w.fill();
+    w.globalAlpha=.75;w.strokeStyle="#fff6df";w.lineWidth=2.5;w.stroke();w.restore()}
+  // the little widget shows the same glass
+  const dpr=devicePixelRatio||1,px=Math.round(100*dpr);if(ch.width!==px)ch.width=ch.height=px;
+  const g2=ch.getContext("2d");g2.drawImage(glass,0,0,px,px);
+  const shine=g2.createRadialGradient(px*.32,px*.26,0,px/2,px/2,px*.55);
+  shine.addColorStop(0,"rgba(255,255,255,.45)");shine.addColorStop(.35,"rgba(255,255,255,0)");shine.addColorStop(1,"rgba(10,0,30,.35)");
+  g2.fillStyle=shine;g2.fillRect(0,0,px,px);
+}
+function kaleidoscope(){
+  paintGlass();
+  const {R,N,A,honey,pal}=K,h=tile.getContext("2d"),w=wedge.getContext("2d");
+  const D=R*2.05; // the mirrors look at one slice, starting near the middle of the chamber
+  w.drawImage(glass,-D*.38,-D*.42,D,D);
+  h.clearRect(0,0,tile.width,tile.height);
+  const reach=honey?R:R/Math.cos(A/2);
+  for(let i=0;i<N;i++){
+    h.save();h.translate(tile.width/2,tile.height/2);h.rotate(i*A);
+    if(i%2){h.rotate(A);h.scale(1,-1)}
+    h.beginPath();h.moveTo(-.7,0);h.lineTo(reach+.7,-.4);h.lineTo(Math.cos(A)*reach+.5,Math.sin(A)*reach+.8);h.closePath();h.clip();
+    h.drawImage(wedge,0,0);h.restore()}
+  const W=bg.width,H=bg.height,cx=W/2,cy=H/2;
+  b.fillStyle=pal[0];b.fillRect(0,0,W,H);
+  if(!honey){b.drawImage(tile,cx-tile.width/2,cy-tile.height/2);return}
+  const dx=R*1.5,dy=R*Math.sqrt(3),nx=Math.ceil(cx/dx)+1,ny=Math.ceil(cy/dy)+1;
+  for(let i=-nx;i<=nx;i++)for(let j=-ny;j<=ny;j++)
+    b.drawImage(tile,cx+i*dx-tile.width/2,cy+(j+(i&1)/2)*dy-tile.height/2);
+}
+function size(){bg.width=fx.width=innerWidth;bg.height=fx.height=innerHeight;if(K)design()}
+
+// ---------- where the shaker is standing: indoors by a window, or outside ----------
+const scene=document.createElement("canvas"),sc=scene.getContext("2d");
+function blob(x,y,rx,ry,rot,fill){sc.fillStyle=fill;sc.beginPath();sc.ellipse(x,y,rx,ry,rot,0,7);sc.fill()}
+function sky(x,y,w,h,stops){const g=sc.createLinearGradient(0,y,0,y+h);stops.forEach((c,i)=>g.addColorStop(i/(stops.length-1),c));sc.fillStyle=g;sc.fillRect(x,y,w,h)}
+function stars(x,y,w,h,n){for(let i=0;i<n;i++)blob(x+Math.random()*w,y+Math.random()*h,Math.random()*1.3+.2,Math.random()*1.3+.2,0,"#fff")}
+function orchid(x,y,z,petal){ // three sepals, two broad "moth wing" petals, a lip
+  blob(x,y-z*.55,z*.3,z*.52,0,petal);blob(x-z*.36,y+z*.45,z*.25,z*.48,.75,petal);blob(x+z*.36,y+z*.45,z*.25,z*.48,-.75,petal);
+  blob(x-z*.56,y-z*.08,z*.56,z*.46,.15,petal);blob(x+z*.56,y-z*.08,z*.56,z*.46,-.15,petal);
+  blob(x-z*.13,y+z*.34,z*.12,z*.27,.5,"#b0186e");blob(x+z*.13,y+z*.34,z*.12,z*.27,-.5,"#b0186e");blob(x,y+z*.14,z*.13,z*.13,0,"#ffc533");blob(x,y-z*.03,z*.08,z*.1,0,"#fff")}
+const PLACES=[
+["A field of moth orchids",(x,y,w,h)=>{
+  sky(x,y,w,h*.45,["#8fc6ee","#ffe3ec"]);sky(x,y+h*.45,w,h*.55,["#8fbf72","#24502f"]);
+  for(let i=0;i<90;i++){const d=i/90,ox=x+Math.random()*w,oy=y+h*(.45+d*d*.55)+Math.random()*8,z=3+d*d*w*.075;
+    sc.strokeStyle="#2f6b35";sc.lineWidth=Math.max(1,z*.12);sc.beginPath();sc.moveTo(ox-z,oy+z*3.2);sc.quadraticCurveTo(ox-z*1.4,oy-z*.4,ox,oy);sc.stroke();
+    orchid(ox,oy,z,["#ffffff","#f7c4e1","#e985c4","#fdf0f8"][i%4])}}],
+["Mars",(x,y,w,h)=>{
+  sky(x,y,w,h,["#8a5a4a","#d99a6c","#f0c9a0"]);blob(x+w*.72,y+h*.22,w*.035,w*.035,0,"#e8f4ff");
+  [["#a8533a",.56,.07],["#8c3d28",.68,.06],["#6e2b1c",.82,.04]].forEach(([c,at,amp],k)=>{sc.fillStyle=c;sc.beginPath();sc.moveTo(x,y+h);
+    for(let i=0;i<=12;i++)sc.lineTo(x+w*i/12,y+h*(at+Math.sin(i*1.7+k*2)*amp*.5+(Math.random()-.5)*amp));sc.lineTo(x+w,y+h);sc.fill()});
+  for(let i=0;i<40;i++){const d=Math.random();blob(x+Math.random()*w,y+h*(.72+d*.28),2+d*w*.035,1+d*w*.018,0,"#4a1c12")}}],
+["TON 618",(x,y,w,h)=>{ // a quasar: a very large black hole with a blazing disc and jets
+  sc.fillStyle="#05030f";sc.fillRect(x,y,w,h);stars(x,y,w,h,140);
+  const cx=x+w/2,cy=y+h*.3,r=Math.min(w,h)*.15; // high up, clear of the tube
+  const glow=sc.createRadialGradient(cx,cy,r,cx,cy,r*3.4);glow.addColorStop(0,"rgba(150,190,255,.75)");glow.addColorStop(1,"rgba(80,60,200,0)");sc.fillStyle=glow;sc.fillRect(x,y,w,h);
+  const jet=sc.createLinearGradient(0,y,0,y+h);jet.addColorStop(0,"rgba(120,200,255,0)");jet.addColorStop(.45,"#e8f6ff");jet.addColorStop(.9,"rgba(120,200,255,0)");
+  sc.fillStyle=jet;sc.beginPath();sc.moveTo(cx-r*.5,y);sc.lineTo(cx+r*.5,y);sc.lineTo(cx-r*.5,y+h*.9);sc.lineTo(cx+r*.5,y+h*.9);sc.fill();
+  const disc=(a,b)=>["#7b2cbf","#e8590c","#ffb000","#fff3c4"].forEach((c,i)=>{sc.strokeStyle=c;sc.lineWidth=r*(.34-i*.07);sc.beginPath();sc.ellipse(cx,cy,r*(2.5-i*.3),r*(.65-i*.07),-.18,a,b);sc.stroke()});
+  disc(Math.PI,Math.PI*2);blob(cx,cy,r*1.12,r*1.12,0,"#fff3c4");blob(cx,cy,r,r,0,"#000");disc(0,Math.PI)}],
+["Under the sea",(x,y,w,h)=>{
+  sky(x,y,w,h,["#4fd0d8","#0b5d86","#041e3a"]);
+  for(let i=0;i<14;i++){const kx=x+Math.random()*w,top=y+h*(.25+Math.random()*.5);sc.strokeStyle=i%2?"#1d7a55":"#135c46";sc.lineWidth=7;sc.beginPath();sc.moveTo(kx,y+h);sc.bezierCurveTo(kx-30,y+h*.85,kx+30,top+40,kx,top);sc.stroke()}
+  for(let i=0;i<9;i++){const fx_=x+Math.random()*w,fy=y+h*(.1+Math.random()*.6),c=["#ffb000","#ff5d73","#ffe066"][i%3];blob(fx_,fy,11,6,0,c);sc.fillStyle=c;sc.beginPath();sc.moveTo(fx_-8,fy);sc.lineTo(fx_-19,fy-7);sc.lineTo(fx_-19,fy+7);sc.fill()}}],
+["Northern lights",(x,y,w,h)=>{
+  sky(x,y,w,h,["#050a24","#10275a","#1c3f6e"]);stars(x,y,w,h*.7,90);
+  for(let i=0;i<60;i++){const t=i/60,ax=x+t*w,top=y+h*(.12+.12*Math.sin(t*7)),g=sc.createLinearGradient(0,top,0,top+h*.4);
+    g.addColorStop(0,"rgba(180,110,255,0)");g.addColorStop(.7,"rgba(70,255,170,.45)");g.addColorStop(1,"rgba(70,255,170,0)");sc.fillStyle=g;sc.fillRect(ax,top,w/45,h*.4)}
+  sc.fillStyle="#eaf4ff";sc.beginPath();sc.moveTo(x,y+h);sc.lineTo(x,y+h*.78);sc.quadraticCurveTo(x+w*.3,y+h*.66,x+w*.6,y+h*.8);sc.quadraticCurveTo(x+w*.8,y+h*.88,x+w,y+h*.74);sc.lineTo(x+w,y+h);sc.fill()}]];
+
+function victorian(W,H,paintOutside){
+  // damask wallpaper
+  sc.fillStyle="#1f4a3d";sc.fillRect(0,0,W,H);
+  for(let j=0,y=0;y<H+60;j++,y+=54)for(let x=(j%2)*36;x<W+40;x+=72){
+    blob(x,y,7,19,0,"#3d7360");blob(x-13,y+8,5,13,-.8,"#3d7360");blob(x+13,y+8,5,13,.8,"#3d7360");blob(x-10,y-12,3,9,.9,"#3d7360");blob(x+10,y-12,3,9,-.9,"#3d7360");blob(x,y+25,4,4,0,"#c99a3b")}
+  // wainscot and dado rail
+  const rail=H*.72;sc.fillStyle="#4a2414";sc.fillRect(0,rail,W,H-rail);sc.fillStyle="#7a4022";sc.fillRect(0,rail,W,14);
+  sc.strokeStyle="#7a4022";sc.lineWidth=5;for(let x=12;x<W;x+=104)sc.strokeRect(x,rail+32,80,H-rail-52);
+  // arched window onto somewhere else
+  const w=Math.min(W*.74,440),x=(W-w)/2,top=H*.07,h=H*.57,r=w/2;
+  const arch=()=>{sc.beginPath();sc.moveTo(x,top+h);sc.lineTo(x,top+r);sc.arc(x+r,top+r,r,Math.PI,0);sc.lineTo(x+w,top+h);sc.closePath()};
+  sc.save();arch();sc.clip();paintOutside(x,top,w,h);sc.restore();
+  sc.strokeStyle="#c99a3b";sc.lineWidth=18;arch();sc.stroke();sc.strokeStyle="#4a2414";sc.lineWidth=11;arch();sc.stroke();
+  sc.lineWidth=6;sc.beginPath();sc.moveTo(x+r,top);sc.lineTo(x+r,top+h);sc.moveTo(x,top+r);sc.lineTo(x+w,top+r);sc.stroke();
+  sc.fillStyle="#7a4022";sc.fillRect(x-20,top+h,w+40,16);
+  // velvet curtains, tied back
+  for(const side of[-1,1]){const e=side<0?x-30:x+w+30,i=-side;sc.fillStyle="#8c1c3a";sc.beginPath();sc.moveTo(e,top-10);
+    sc.lineTo(e+i*w*.3,top-10);sc.quadraticCurveTo(e+i*w*.22,top+h*.42,e+i*26,top+h*.64);sc.quadraticCurveTo(e+i*w*.2,top+h*.8,e+i*w*.18,top+h+26);sc.lineTo(e,top+h+26);sc.fill();
+    blob(e+i*22,top+h*.64,24,9,0,"#e9a81e")}
+  sc.fillStyle="#c99a3b";sc.fillRect(x-44,top-18,w+88,10);
+}
+let lastPlace=-1,indoors=Math.random()<.5;
+function makeScene(){
+  const W=scene.width=innerWidth,H=scene.height=innerHeight;
+  let i;do i=rnd(PLACES.length);while(i===lastPlace);lastPlace=i;indoors=!indoors;
+  const[name,paint]=PLACES[i];
+  if(indoors)victorian(W,H,paint);else paint(0,0,W,H);
+  return indoors?`Out the window: ${name}`:`Outside: ${name}`;
+}
+
+// ---------- shake: zoom out to the toy in someone's hands, rattle it, zoom back in ----------
+function newPattern(){S.look=(S.look||1)+1;save();design();rattle(1.2)}
+function turn(){
+  if(shake)return;
+  if(still){newPattern();return}
+  shake={start:performance.now(),swapped:false,label:makeScene()};fx.style.display="block"}
+function hand(x,y,side,u){ // sleeve, palm, four fingers wrapped over the tube
+  f.save();f.translate(x,y);f.scale(side,1);f.lineCap="round";
+  f.strokeStyle="#0f7c80";f.lineWidth=u*.85;f.beginPath();f.moveTo(u*1.1,u*.55);f.lineTo(u*5,u*3.4);f.stroke();
+  f.strokeStyle="#fbf3e2";f.lineWidth=u*.95;f.beginPath();f.moveTo(u*1.1,u*.55);f.lineTo(u*1.35,u*.73);f.stroke();
+  f.fillStyle="#c98a62";f.beginPath();f.ellipse(u*.65,u*.25,u*.65,u*.55,.6,0,7);f.fill();
+  for(let i=0;i<4;i++){const fy=-u*.42+i*u*.3;
+    f.strokeStyle="#7d4f36";f.lineWidth=u*.31;f.beginPath();f.moveTo(u*.6,fy+u*.12);f.lineTo(-u*.55,fy-u*.08);f.stroke();
+    f.strokeStyle="#c98a62";f.lineWidth=u*.26;f.stroke()}
+  f.restore()}
+function drawShake(t){
+  const p=(t-shake.start)/4200,W=fx.width,H=fx.height;
+  if(p>=1){shake=null;fx.style.display="none";return}
+  const ease=v=>v<.5?2*v*v:1-2*(1-v)*(1-v);
+  const out=p<.15?ease(p/.15):p>.85?ease((1-p)/.15):1;
+  const wob=p>.3&&p<.65?Math.sin((p-.3)/.35*Math.PI):0;
+  if(wob>0){rattle(wob*.25);spin=Math.sin(t*.02)*3*wob}
+  if(p>.5&&!shake.swapped){shake.swapped=true;newPattern()}
+  const full=Math.hypot(W,H)/2+4,small=Math.min(W,H)*.17,r=full+(small-full)*out,u=r*.62;
+  const sx=Math.sin(t*.045)*wob*small*.45,sy=Math.cos(t*.061)*wob*small*.3;
+  f.clearRect(0,0,W,H);
+  f.globalAlpha=Math.min(1,out*1.6);f.drawImage(scene,0,0,W,H);
+  f.font="700 18px Fraunces,Georgia,serif";f.textAlign="center";const tw=f.measureText(shake.label).width+28;
+  f.fillStyle="#fbf3e2";f.fillRect(W/2-tw/2,H-46,tw,32);f.fillStyle="#24153d";f.fillText(shake.label,W/2,H-24);f.globalAlpha=1;
+  f.save();f.translate(W/2+sx,H/2+out*small*.15+sy);f.rotate(Math.sin(t*.04)*wob*.18);
+  // tube
+  f.lineCap="round";f.strokeStyle="#6d4a12";f.lineWidth=r*1.45;f.beginPath();f.moveTo(0,0);f.lineTo(0,r*3.4);f.stroke();
+  f.strokeStyle="#d8264b";f.lineWidth=r*1.32;f.stroke();
+  f.lineCap="butt";f.strokeStyle="#e9a81e";f.lineWidth=r*1.32;f.setLineDash([r*.14,r*.42]);f.stroke();f.setLineDash([]);
+  hand(r*.55,r*1.7,1,u);hand(-r*.55,r*2.75,-1,u);
+  // the lens, showing the live pattern
+  f.save();f.beginPath();f.arc(0,0,r,0,7);f.clip();
+  const z=Math.max(r/full,.42);f.drawImage(bg,-W*z/2,-H*z/2,W*z,H*z);f.restore();
+  f.strokeStyle="#c99a3b";f.lineWidth=r*.14;f.beginPath();f.arc(0,0,r,0,7);f.stroke();
+  f.restore();
+}
+
+// ---------- the fidget chamber: drag to stir, circle to spin, flick to keep it going ----------
+function local(e){const r=ch.getBoundingClientRect();return[(e.clientX-r.left)/r.width*2-1,(e.clientY-r.top)/r.height*2-1]}
+ch.onpointerdown=e=>{ch.setPointerCapture(e.pointerId);grab={p:local(e),t:e.timeStamp};rattle(.35)};
+ch.onpointermove=e=>{if(!grab)return;const[x,y]=local(e),[px,py]=grab.p,dt=Math.max(.012,(e.timeStamp-grab.t)/1000),
+  vx=(x-px)/dt,vy=(y-py)/dt;
+  for(const c of K.chips){const near=1-Math.hypot(c.x-x,c.y-y)/.6;if(near>0){c.vx+=vx*near*.25;c.vy+=vy*near*.25;c.w+=(vx-vy)*near*.2}}
+  const swing=Math.atan2(px*y-py*x,px*x+py*y);
+  spin=Math.max(-9,Math.min(9,spin*.6+swing/dt*.4));
+  grab={p:[x,y],t:e.timeStamp}};
+ch.onpointerup=ch.onpointercancel=()=>grab=null;
+ch.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();turn()}};
+
+function drawMaze(t){
+  const box=$("stage"),px=Math.max(120,Math.min(box.clientWidth,box.clientHeight,640)),dpr=devicePixelRatio||1;
+  if(mz.width!==Math.round(px*dpr)){mz.width=mz.height=Math.round(px*dpr);mz.style.width=mz.style.height=px+"px"}
+  const pad=8,u=(px-pad*2)/M.w,ctr=c=>[pad+(c%M.w+.5)*u,pad+(Math.floor(c/M.w)+.5)*u];
+  g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,px,px);
+  g.fillStyle="rgba(30,14,60,.5)";g.fillRect(0,0,px,px);
+  for(const c of M.known){g.fillStyle="rgba(251,243,226,.95)";g.fillRect(pad+c%M.w*u-.5,pad+Math.floor(c/M.w)*u-.5,u+1,u+1)}
+  g.strokeStyle="#24153d";g.lineWidth=Math.max(2,u*.11);g.lineCap="round";g.beginPath();
+  for(const c of M.known){const x=pad+c%M.w*u,y=pad+Math.floor(c/M.w)*u,o=M.open[c];
+    if(!(o&1)){g.moveTo(x,y);g.lineTo(x+u,y)}if(!(o&2)){g.moveTo(x+u,y);g.lineTo(x+u,y+u)}
+    if(!(o&4)){g.moveTo(x,y+u);g.lineTo(x+u,y+u)}if(!(o&8)){g.moveTo(x,y);g.lineTo(x,y+u)}}
+  g.stroke();
+  // the string
+  g.strokeStyle="#d8264b";g.lineWidth=Math.max(2,u*.13);g.lineJoin="round";g.beginPath();
+  M.path.forEach((c,i)=>{const[x,y]=ctr(c);i?g.lineTo(x,y):g.moveTo(x,y)});g.stroke();
+  const dot=(x,y,r,f)=>{g.fillStyle=f;g.beginPath();g.arc(x,y,r,0,7);g.fill()};
+  dot(...ctr(M.start),u*.16,"#d8264b");
+  for(const c of M.coins)if(M.known.has(c)){const[x,y]=ctr(c),wob=still?1:Math.abs(Math.cos(t*.003+c));
+    g.fillStyle="#e9a81e";g.strokeStyle="#8a5a00";g.lineWidth=1.5;g.beginPath();g.ellipse(x,y,u*.22*Math.max(.25,wob),u*.22,0,0,7);g.fill();g.stroke()}
+  if(M.known.has(M.exit)){const[x,y]=ctr(M.exit);g.fillStyle="#e9a81e";g.beginPath();g.arc(x,y,u*.3,Math.PI,0);g.lineTo(x+u*.3,y+u*.34);g.lineTo(x-u*.3,y+u*.34);g.fill();dot(x,y+u*.08,u*.13,"#24153d")}
+  for(const a of M.advisers)if(M.known.has(a.cell)){const[x,y]=ctr(a.cell),col=S.people[a.who].color;
+    g.fillStyle=col;g.beginPath();g.moveTo(x,y-u*.12);g.lineTo(x+u*.27,y+u*.34);g.lineTo(x-u*.27,y+u*.34);g.fill();dot(x,y-u*.14,u*.17,col);
+    if(!a.said){g.fillStyle="#24153d";g.font=`700 ${u*.4}px Georgia`;g.textAlign="center";g.fillText("?",x+u*.3,y-u*.12)}}
+  const[x,y]=ctr(at());dot(x,y,u*.27,"#fff");dot(x,y,u*.19,"#d8264b");
+}
+
+let last=0;
+function frame(t){
+  if(t-last>33){tumble(last?Math.min(.05,(t-last)/1000):.033);kaleidoscope();last=t}
+  if(shake)drawShake(performance.now());
+  drawMaze(t);requestAnimationFrame(frame)}
+design();size();newMaze();requestAnimationFrame(frame);
+if(!returning)modal(`<h2>You're tied to the door</h2><p>Explore with a limited spool of string. Walking back winds it up again. Coins buy more string between mazes.</p><p>You'll meet people with advice. Some of it is true.</p><div class="btns"><button id="x">Start walking</button></div>`),$("x").onclick=close;
+</script>
+</body>
+</html>
